@@ -1,6 +1,23 @@
 package com.kapitwifi.runtimecheck;
 
 import android.app.Activity;
+
+import android.Manifest;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.location.LocationManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.text.InputType;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+
 import android.os.Bundle;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -27,19 +44,32 @@ public class MainActivity extends Activity {
     private File appRoot;
     private File webRoot;
 
+    // STARTUP_GATE_PATCH
+    private LinearLayout rootLayout;
+    private LinearLayout configPanel;
+    private EditText ssidInput;
+    private EditText routerInput;
+    private EditText apiPortInput;
+    private boolean startupRunning = false;
+    private static final int WIFI_PERMISSION_REQUEST = 4102;
+    private static final String PREFS = "kapitwifi_startup";
+    // END STARTUP_GATE_PATCH
+
+
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
 
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
+        rootLayout = new LinearLayout(this);
+        rootLayout.setOrientation(LinearLayout.VERTICAL);
 
         status = new TextView(this);
-        status.setPadding(16, 12, 16, 12);
-        status.setTextSize(14);
-        status.setText("KapitWIFI: Preparing embedded PHP server...");
+        status.setPadding(20, 18, 20, 18);
+        status.setTextSize(16);
+        status.setText("KapitWIFI startup initialization");
 
         webView = new WebView(this);
+        webView.setVisibility(View.GONE);
         webView.setWebViewClient(new WebViewClient());
 
         WebSettings settings = webView.getSettings();
@@ -49,21 +79,252 @@ public class MainActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
 
-        layout.addView(status);
-        layout.addView(webView, new LinearLayout.LayoutParams(
+        rootLayout.addView(status);
+        rootLayout.addView(webView, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1
         ));
 
-        setContentView(layout);
+        setContentView(rootLayout);
+        showStartupScreen();
+    }
 
-        Thread worker = new Thread(new Runnable() {
-            @Override
-            public void run() {
+    // STARTUP_GATE_PATCH
+    private void showStartupScreen() {
+        configPanel = new LinearLayout(this);
+        configPanel.setOrientation(LinearLayout.VERTICAL);
+        configPanel.setPadding(20, 12, 20, 20);
+
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+
+        TextView heading = new TextView(this);
+        heading.setText("MIKHMON NETWORK SETUP");
+        heading.setTextSize(19);
+        configPanel.addView(heading);
+
+        ssidInput = new EditText(this);
+        ssidInput.setSingleLine(true);
+        ssidInput.setHint("Expected Wi-Fi SSID");
+        ssidInput.setText(prefs.getString("ssid", ""));
+        configPanel.addView(ssidInput);
+
+        routerInput = new EditText(this);
+        routerInput.setSingleLine(true);
+        routerInput.setHint("MikroTik Router IP (example: 192.168.1.1)");
+        routerInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        routerInput.setText(prefs.getString("router", ""));
+        configPanel.addView(routerInput);
+
+        apiPortInput = new EditText(this);
+        apiPortInput.setSingleLine(true);
+        apiPortInput.setHint("RouterOS API port (default 8728)");
+        apiPortInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        apiPortInput.setText(prefs.getString("api_port", "8728"));
+        configPanel.addView(apiPortInput);
+
+        Button startButton = new Button(this);
+        startButton.setText("SAVE CONFIGURATION & CHECK");
+        startButton.setOnClickListener(v -> startInitialization());
+        configPanel.addView(startButton);
+
+        rootLayout.addView(configPanel, 1);
+        status.setText("Enter your Wi-Fi and MikroTik router settings.");
+    }
+
+    private boolean hasWifiPermissions() {
+        return checkSelfPermission(
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestWifiPermissions() {
+        requestPermissions(new String[] {
+            Manifest.permission.ACCESS_FINE_LOCATION
+        }, WIFI_PERMISSION_REQUEST);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+        int requestCode, String[] permissions, int[] grantResults
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+
+        if (requestCode == WIFI_PERMISSION_REQUEST) {
+            if (hasWifiPermissions()) {
+                startInitialization();
+            } else {
+                setStartupFailure(
+                    "Location permission is required to verify the Wi-Fi SSID."
+                );
+            }
+        }
+    }
+
+    private void startInitialization() {
+        if (startupRunning) return;
+
+        final String expectedSsid = ssidInput.getText().toString().trim();
+        final String routerIp = routerInput.getText().toString().trim();
+        final String portText = apiPortInput.getText().toString().trim();
+
+        int apiPort;
+        try {
+            apiPort = Integer.parseInt(portText);
+        } catch (Exception e) {
+            setStartupFailure("Invalid API port. Use 8728 by default.");
+            return;
+        }
+
+        if (expectedSsid.isEmpty() || !isValidIpv4(routerIp)
+                || apiPort < 1 || apiPort > 65535) {
+            setStartupFailure(
+                "Please enter a valid Wi-Fi SSID, IPv4 router address, and API port."
+            );
+            return;
+        }
+
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putString("ssid", expectedSsid)
+            .putString("router", routerIp)
+            .putString("api_port", String.valueOf(apiPort))
+            .apply();
+
+        if (!hasWifiPermissions()) {
+            status.setText("Requesting Wi-Fi permission...");
+            requestWifiPermissions();
+            return;
+        }
+
+        startupRunning = true;
+        status.setText("Checking Wi-Fi connection...");
+
+        Thread worker = new Thread(() -> {
+            try {
+                ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(CONNECTIVITY_SERVICE);
+
+                Network wifiNetwork = null;
+
+                Network activeNetwork = cm.getActiveNetwork();
+                if (activeNetwork != null) {
+                    NetworkCapabilities activeCaps =
+                        cm.getNetworkCapabilities(activeNetwork);
+
+                    if (activeCaps != null
+                            && activeCaps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_WIFI)) {
+                        wifiNetwork = activeNetwork;
+                    }
+                }
+
+                if (wifiNetwork == null) {
+                    for (Network candidate : cm.getAllNetworks()) {
+                        NetworkCapabilities candidateCaps =
+                            cm.getNetworkCapabilities(candidate);
+
+                        if (candidateCaps != null
+                                && candidateCaps.hasTransport(
+                                    NetworkCapabilities.TRANSPORT_WIFI)) {
+                            wifiNetwork = candidate;
+                            break;
+                        }
+                    }
+                }
+
+                if (wifiNetwork == null) {
+                    throw new Exception("Not connected to a Wi-Fi network.");
+                }
+
+                LocationManager lm = (LocationManager)
+                    getSystemService(LOCATION_SERVICE);
+
+                if (Build.VERSION.SDK_INT >= 28 && !lm.isLocationEnabled()) {
+                    throw new Exception(
+                        "Enable Android Location services to read the Wi-Fi SSID."
+                    );
+                }
+
+                WifiManager wifi = (WifiManager)
+                    getApplicationContext().getSystemService(WIFI_SERVICE);
+
+                if (wifi == null || wifi.getConnectionInfo() == null) {
+                    throw new Exception("Unable to read current Wi-Fi information.");
+                }
+
+                String actualSsid = wifi.getConnectionInfo().getSSID();
+                if (actualSsid == null) {
+                    throw new Exception("Current Wi-Fi SSID is unavailable.");
+                }
+
+                actualSsid = actualSsid.replace("\"", "").trim();
+
+                if (actualSsid.isEmpty()
+                        || actualSsid.equalsIgnoreCase("<unknown ssid>")) {
+                    throw new Exception(
+                        "Android cannot identify the connected Wi-Fi SSID."
+                    );
+                }
+
+                if (!expectedSsid.equals(actualSsid)) {
+                    throw new Exception(
+                        "Wi-Fi SSID mismatch. Connected: " + actualSsid
+                        + " | Expected: " + expectedSsid
+                    );
+                }
+
+                updateStartupStatus("Wi-Fi SSID verified. Checking MikroTik API...");
+
+                Socket socket = wifiNetwork.getSocketFactory().createSocket();
+                try {
+                    socket.connect(
+                        new InetSocketAddress(routerIp, apiPort), 4000
+                    );
+                } finally {
+                    try { socket.close(); } catch (Exception ignored) {}
+                }
+
+                updateStartupStatus(
+                    "Router API port reachable. Starting embedded PHP..."
+                );
+
                 startPhpServer();
+
+            } catch (final Exception error) {
+                setStartupFailure(
+                    "STARTUP CHECK FAILED\n\n" + error.getMessage()
+                );
             }
         });
+
         worker.start();
     }
+
+    private boolean isValidIpv4(String ip) {
+        String[] parts = ip.split("\\.", -1);
+        if (parts.length != 4) return false;
+
+        for (String part : parts) {
+            if (part.isEmpty() || part.length() > 3) return false;
+            try {
+                int value = Integer.parseInt(part);
+                if (value < 0 || value > 255) return false;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void updateStartupStatus(final String message) {
+        runOnUiThread(() -> status.setText(message));
+    }
+
+    private void setStartupFailure(final String message) {
+        runOnUiThread(() -> {
+            startupRunning = false;
+            status.setText(message + "\n\nCheck your settings and tap SAVE CONFIGURATION & CHECK to retry.");
+        });
+    }
+    // END STARTUP_GATE_PATCH
 
     private void startPhpServer() {
         try {
@@ -176,15 +437,35 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
+                    startupRunning = false;
+                    configPanel.setVisibility(View.GONE);
+                    webView.setVisibility(View.VISIBLE);
                     status.setText("KAPITWIFI READY  |  MIKHMON V3");
                     webView.loadUrl(URL_LOCAL);
                 }
             });
 
         } catch (final Exception error) {
+            // Stop an incomplete PHP server before allowing Retry.
+            if (phpProcess != null) {
+                try {
+                    phpProcess.destroy();
+                    if (!phpProcess.waitFor(
+                            2, java.util.concurrent.TimeUnit.SECONDS)) {
+                        phpProcess.destroyForcibly();
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    phpProcess.destroyForcibly();
+                }
+                phpProcess = null;
+            }
+
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
+                    startupRunning = false;
+                    configPanel.setVisibility(View.VISIBLE);
                     status.setText(
                         "PHP SERVER FAILED\n\n" + error.toString()
                     );
