@@ -1,18 +1,22 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.kapitwifi.runtimecheck">
+    package="com.kapitwifi.webviewtest">
 
     <uses-sdk
         android:minSdkVersion="29"
         android:targetSdkVersion="33" />
 
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
-        android:label="KapitWIFI PHP Runtime Check"
+        android:label="KapitWIFI"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:allowBackup="false"
+        android:usesCleartextTraffic="true"
+        android:hardwareAccelerated="true"
         android:extractNativeLibs="true">
 
         <activity
-            android:name=".MainActivity"
+            android:name="com.kapitwifi.runtimecheck.MainActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
