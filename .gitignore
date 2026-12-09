@@ -1,0 +1,27 @@
+# Original Mikhmon source and local runtime tests
+/original-source/
+/runtime-test/
+
+# Generated APKs and signing files
+/android-runtime-test/*.apk
+/android-runtime-test/*.idsig
+/android-runtime-test/*.jks
+/android-runtime-test/unsigned.apk
+/android-runtime-test/aligned.apk
+
+# Runtime binaries and generated DEX
+/android-runtime-test/lib/
+/android-runtime-test/dex/
+
+# Logs, sessions, cookies and temporary data
+*.log
+*cookie*.txt
+sess_*
+/output/
+/build/
+.gradle/
+local.properties
+
+# Compiled Java classes
+/android-runtime-test/classes/
+*.class
